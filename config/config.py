@@ -1,4 +1,4 @@
-"""Runtime configuration shared by ERPNext UI and API tests."""
+"""ERPNext UI 与接口测试共用的运行时配置。"""
 
 from dataclasses import dataclass
 import os
