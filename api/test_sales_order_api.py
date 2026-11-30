@@ -1,4 +1,4 @@
-"""Core Sales Order REST API tests for ERPNext/Frappe."""
+"""ERPNext/Frappe 销售订单 REST 接口核心测试。"""
 
 from __future__ import annotations
 
@@ -8,18 +8,10 @@ from datetime import date, datetime, timedelta
 import pytest
 
 from api.base_api import BaseAPI
-from config.config import settings
+from utils.cleanup import cleanup_scope, orders_of
 
 
 pytestmark = pytest.mark.api
-
-
-@pytest.fixture(scope="module")
-def api() -> BaseAPI:
-    assert settings.password, "Set ERPNEXT_PASSWORD in .env or the process environment"
-    client = BaseAPI(settings.base_url, settings.timeout_ms // 1000)
-    client.login(settings.username, settings.password)
-    return client
 
 
 def _first_name(api: BaseAPI, doctype: str, filters: list[list[object]] | None = None) -> str:
@@ -29,13 +21,13 @@ def _first_name(api: BaseAPI, doctype: str, filters: list[list[object]] | None =
     response = api.get(f"/api/resource/{doctype}", params=params)
     assert response.status_code == 200, response.text
     rows = BaseAPI.json_body(response).get("data", [])
-    assert rows, f"ERPNext has no {doctype} records; seed test data before running API tests"
+    assert rows, f"ERPNext 中没有 {doctype} 记录；请先准备测试数据再运行接口测试"
     return rows[0]["name"]
 
 
 @pytest.fixture(scope="module")
 def test_data(api: BaseAPI) -> dict[str, str]:
-    """Create isolated business data so API tests do not depend on demo data."""
+    """创建隔离的业务数据，使接口测试不依赖演示数据。"""
     suffix = datetime.now().strftime("%Y%m%d%H%M%S%f")
     customer_group = _first_name(api, "Customer Group", [["Customer Group", "is_group", "=", 0]])
     territory = _first_name(api, "Territory")
@@ -68,7 +60,16 @@ def test_data(api: BaseAPI) -> dict[str, str]:
     )
     assert item_response.status_code == 200, item_response.text
     item = BaseAPI.json_body(item_response)["data"]["name"]
-    return {"customer": customer, "item": item}
+
+    yield {"customer": customer, "item": item}
+
+    # 先取消再删除这些订单；只有当没有任何记录引用客户与物料后，才能删除它们。
+    cleanup_scope(
+        api,
+        customer=customer,
+        item=item,
+        transactions=[("Sales Order", name) for name in orders_of(api, customer)],
+    )
 
 
 def _sales_order_payload(customer: str, item_code: str, **overrides):
@@ -108,4 +109,3 @@ def test_sales_order_rejects_invalid_delivery_date(api: BaseAPI, test_data: dict
     assert response.status_code in (400, 417, 422), response.text
     error = BaseAPI.error_text(response)
     assert any(term in error for term in ("date", "valid", "invalid", "2024-02-30")), error
-

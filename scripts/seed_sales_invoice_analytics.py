@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -27,7 +28,7 @@ LOGGER = logging.getLogger(__name__)
 
 
 class ERPNextAPIError(RuntimeError):
-    """Raised when ERPNext returns an unexpected response."""
+    """ERPNext 返回非预期响应时抛出。"""
 
 
 class ERPNextClient:
@@ -50,8 +51,7 @@ class ERPNextClient:
             body = {"raw": response.text[:2000]}
         if not response.ok:
             raise ERPNextAPIError(
-                f"{method} {path} returned HTTP {response.status_code}: "
-                f"{json.dumps(body, ensure_ascii=False)[:3000]}"
+                f"{method} {path} 返回 HTTP {response.status_code}：{json.dumps(body, ensure_ascii=False)[:3000]}"
             )
         return body
 
@@ -125,6 +125,9 @@ INVOICE_SPECS = [
     InvoiceSpec("2026-07-17", 3, 300),
 ]
 
+REPORT_YEAR = 2026
+CREDIT_NOTE_POSTING_DATE = "2026-08-18"
+
 
 @dataclass(frozen=True)
 class SeedResult:
@@ -136,12 +139,12 @@ class SeedResult:
 def require_env(name: str) -> str:
     value = os.getenv(name)
     if not value:
-        raise SystemExit(f"Missing required environment variable: {name}")
+        raise SystemExit(f"缺少必需的环境变量：{name}")
     return value
 
 
 def login(base_url: str, username: str, password: str) -> requests.Session:
-    """Log in through Frappe and return the authenticated cookie session."""
+    """通过 Frappe 登录，返回带 Cookie 的会话。"""
     session = requests.Session()
     session.headers.update({"Accept": "application/json", "X-Frappe-CSRF-Token": "fetch"})
     response = session.post(
@@ -150,9 +153,9 @@ def login(base_url: str, username: str, password: str) -> requests.Session:
         timeout=30,
     )
     if not response.ok:
-        raise ERPNextAPIError(f"Login failed with HTTP {response.status_code}: {response.text[:1000]}")
+        raise ERPNextAPIError(f"登录失败，HTTP {response.status_code}：{response.text[:1000]}")
     if not session.cookies.get("sid"):
-        raise ERPNextAPIError("Login returned success but no Frappe sid cookie was issued")
+        raise ERPNextAPIError("登录返回成功，但没有下发 Frappe 的 sid Cookie")
     session.headers.pop("X-Frappe-CSRF-Token", None)
     LOGGER.info("Logged in as %s; session cookie acquired", username)
     return session
@@ -166,14 +169,14 @@ def first_leaf(client: ERPNextClient, doctype: str) -> str:
         limit=1,
     )
     if not rows:
-        raise ERPNextAPIError(f"No non-group {doctype} exists")
+        raise ERPNextAPIError(f"不存在非分组的 {doctype}")
     return rows[0]["name"]
 
 
 def first_doc(client: ERPNextClient, doctype: str) -> str:
     rows = client.list_docs(doctype, fields=["name"], limit=1)
     if not rows:
-        raise ERPNextAPIError(f"No {doctype} exists")
+        raise ERPNextAPIError(f"不存在任何 {doctype}")
     return rows[0]["name"]
 
 
@@ -188,11 +191,10 @@ def resolve_company(client: ERPNextClient) -> dict[str, Any]:
     )
     if not rows:
         raise ERPNextAPIError(
-            "No matching CNY company found. Set ERPNEXT_COMPANY to a valid company; "
-            "USD conversion in this seed expects the company currency to be CNY."
+            "未找到本位币为 CNY 的公司。请用 ERPNEXT_COMPANY 指定有效公司；本脚本的美元折算要求公司本位币为 CNY"
         )
     if rows[0]["default_currency"] != "CNY":
-        raise ERPNextAPIError("Selected company must use CNY as its default currency")
+        raise ERPNextAPIError("所选公司的默认币种必须是 CNY")
     return rows[0]
 
 
@@ -351,19 +353,93 @@ def verify_analytics(
     )
     rows = report.get("result", [])
     if not rows:
-        raise ERPNextAPIError("Sales Analytics returned no rows for the seeded customer")
+        raise ERPNextAPIError("Sales Analytics 对本次生成的客户没有返回任何数据行")
+
+    expected_monthly = calculate_expected_monthly_totals()
+    assert_sales_analytics_totals(report, expected_monthly)
     return report
 
 
+def calculate_expected_monthly_totals() -> dict[int, float]:
+    """根据已提交的种子数据构造报表的预期值（oracle）。
+
+    草稿发票不计入；外币金额按汇率折算为本位币；红字发票冲减其源发票，
+    并计入退货过账的月份。"""
+    totals = {month: 0.0 for month in range(1, 13)}
+    submitted_specs = [spec for spec in INVOICE_SPECS if spec.submit]
+    for spec in submitted_specs:
+        posting_date = datetime.strptime(spec.posting_date, "%Y-%m-%d").date()
+        totals[posting_date.month] += spec.qty * spec.rate * spec.conversion_rate
+
+    credit_month = datetime.strptime(CREDIT_NOTE_POSTING_DATE, "%Y-%m-%d").date().month
+    source = submitted_specs[0]
+    totals[credit_month] -= source.rate * source.conversion_rate
+    return totals
+
+
+def assert_sales_analytics_totals(
+    report: dict[str, Any],
+    expected_monthly: dict[int, float],
+    tolerance: float = 0.01,
+) -> None:
+    """Assert the wide-table Sales Analytics response month by month.
+
+    Sales Analytics returns one row per customer and a column per month. The
+    field names are localized (for example, ``1月_2026``), so column metadata
+    is used instead of hard-coding a language-specific label.
+    """
+    columns = report.get("columns") or []
+    rows = report.get("result") or []
+    data_rows = [row for row in rows if isinstance(row, dict)]
+    if len(data_rows) != 1:
+        raise ERPNextAPIError(f"期望只有一行客户数据，实际得到 {len(data_rows)}")
+
+    month_fields: list[tuple[int, str]] = []
+    for column in columns:
+        fieldname = str(column.get("fieldname", ""))
+        match = re.match(rf"^(\d{{1,2}}).*{REPORT_YEAR}$", fieldname)
+        if match and int(match.group(1)) in expected_monthly:
+            month_fields.append((int(match.group(1)), fieldname))
+
+    if len(month_fields) != 12:
+        raise ERPNextAPIError(
+            f"期望 Sales Analytics 有 12 个月份列，实际找到 {len(month_fields)}：{columns}"
+        )
+
+    row = data_rows[0]
+    observed: dict[int, float] = {}
+    for month, fieldname in month_fields:
+        try:
+            observed[month] = float(row.get(fieldname) or 0)
+        except (TypeError, ValueError) as exc:
+            raise ERPNextAPIError(f"月份 {month} 的值不是数字：{row.get(fieldname)!r}") from exc
+
+    for month, expected in expected_monthly.items():
+        actual = observed.get(month)
+        if actual is None or abs(actual - expected) > tolerance:
+            raise ERPNextAPIError(
+                f"Sales Analytics 第 {month} 月不符：期望 {expected:.2f}，实际 {actual}"
+            )
+
+    total_field = next((str(column.get("fieldname")) for column in columns if column.get("fieldname") == "total"), None)
+    actual_total = float(row.get(total_field) or 0) if total_field else sum(observed.values())
+    expected_year_total = sum(expected_monthly.values())
+    if abs(actual_total - expected_year_total) > tolerance:
+        raise ERPNextAPIError(
+            f"Sales Analytics 年度总额不符：期望 {expected_year_total:.2f}，实际 {actual_total:.2f}"
+        )
+    LOGGER.info("Sales Analytics assertions passed: monthly totals=%s, total=%.2f CNY", observed, actual_total)
+
+
 def generate_invoices(client: ERPNextClient) -> SeedResult:
-    """Prepare master data and create 12 invoices across the 2026 calendar year."""
+    """准备主数据，并创建横跨 2026 全年的 12 张发票。"""
     company = resolve_company(client)["name"]
+    batch_id = datetime.now().strftime("%Y%m%d%H%M%S%f")
     customer = ensure_customer(
         client,
-        os.getenv("ERPNEXT_CUSTOMER_NAME", "API 测试客户 2026102612"),
+        f"{os.getenv('ERPNEXT_CUSTOMER_NAME', 'API Test Customer')} {batch_id}",
     )
     item_code = ensure_item(client)
-    batch_id = datetime.now().strftime("%Y%m%d%H%M%S")
 
     created: list[dict[str, Any]] = []
     for index, spec in enumerate(INVOICE_SPECS, start=1):
@@ -385,7 +461,7 @@ def generate_invoices(client: ERPNextClient) -> SeedResult:
     credit_note = create_credit_note(
         client,
         source_invoice_name=first_submitted["name"],
-        posting_date="2026-08-18",
+        posting_date=CREDIT_NOTE_POSTING_DATE,
         batch_id=batch_id,
     )
     names = [invoice["name"] for invoice in created] + [credit_note["name"]]

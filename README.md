@@ -1,83 +1,83 @@
-# ERPNext 核心业务模块 UI 自动化测试框架
+# ERPNext 核心业务模块 自动化测试框架
 
-## 📌 项目简介
+## 项目简介
 
-本项目是针对开源 ERP 系统（ERPNext）的实战自动化测试项目。基于 **Python + Pytest + Playwright** 编写，采用企业级 **POM (Page Object Model)** 分层架构，验证系统在异常输入、边界值等场景下的健壮性。
+本仓库针对开源 ERP 系统 ERPNext，用 Python + Pytest + Playwright 验证其核心业务模块。
 
-## 🛠️ 技术栈
+代码按四层拆分：`config` 放配置，`pages` 放页面对象，`utils` 放造数与清理工具，`tests` / `api` 放用例。
+UI 用例通过页面对象（POM）操作浏览器，接口用例直接调用 ERPNext 的 REST API。
 
-- **语言**：Python 3.12
-- **测试框架**：Pytest
-- **自动化工具**：Playwright
+## 目录结构
 
-## 📂 架构设计（分层解耦）
+| 目录 | 内容 |
+|---|---|
+| `config/` | 全局配置：站点地址、账号、超时 |
+| `pages/` | 页面对象层：元素定位与页面动作 |
+| `api/` | 接口层：HTTP 客户端与接口用例 |
+| `utils/` | 工具层：测试数据生成、测试数据清理 |
+| `tests/` | UI 用例 |
+| `scripts/` | 独立数据脚本，不参与 pytest 收集 |
 
-- `config/`：全局配置（URL、账号等）
-- `pages/`：页面对象层（基础操作、元素定位、页面动作）
-- `utils/`：工具层（测试数据生成，如超长文本）
-- `tests/`：测试用例层（断言和业务逻辑）
+## 配置
 
-## 🐞 测试发现与缺陷报告
+复制 `.env.example` 为 `.env`，按实际情况填写。`.env` 已在 `.gitignore` 中，不会进入仓库。
 
-本地执行 5 条用例，3 条通过、2 条失败。详情见 [Test_Report.md](Test_Report.md)。
+| 变量 | 必填 | 说明 |
+|---|---|---|
+| `ERPNEXT_BASE_URL` | 否 | 站点地址，默认 `http://localhost:8080` |
+| `ERPNEXT_USERNAME` | 是 | 登录账号 |
+| `ERPNEXT_PASSWORD` | 是 | 登录密码 |
+| `ERPNEXT_COMPANY` | 否 | 公司名；留空则自动选取本位币为 CNY 的第一家公司 |
+| `ERPNEXT_CUSTOMER_NAME` | 否 | 数据脚本创建的客户名前缀 |
+| `ERPNEXT_TIMEOUT_MS` | 否 | 接口超时毫秒数，默认 15000 |
+| `ERPNEXT_VERIFY_SSL` | 否 | 是否校验 HTTPS 证书，默认 true |
 
-1. **异常输入反馈风险**：非法数字和日期输入后，测试未观察到明确的可见错误提示；尚不能证明非法日期被静默转换。
-2. **重复保存响应问题**：快速重复点击“保存”时，校验模态框拦截第二次点击，等待约 15.7 秒，超过 8 秒阈值。
+## 如何运行
 
-## 🚀 如何运行
-
-先启动本地 ERPNext（默认 `http://localhost:8080`），然后在项目根目录运行：
-
-```bash
-pip install -r requirements.txt
-playwright install chromium
-pytest -v
-```
-
-本机 Chromium 下载因网络重置失败时，已使用安装好的 Microsoft Edge 完整执行：
-
-```powershell
-C:\Users\levi\AppData\Local\Programs\Python\Python312\python.exe -m pytest -q --browser-channel=msedge
-```
-
-默认账号配置见 `config/config.py`，可用 `ERPNEXT_BASE_URL`、`ERPNEXT_USERNAME`、`ERPNEXT_PASSWORD` 环境变量覆盖。公开仓库中不要提交真实生产凭据。
-
-## 接口自动化测试 (API Automation)
-
-项目使用 **Requests + Pytest** 实现独立于 UI 的 ERPNext REST API 自动化：
-
-- 基于 `requests.Session` 调用 Frappe 登录接口，统一维护 Session Cookie。
-- 自动创建 Customer、Item 等前置数据，避免依赖人工预置数据。
-- 覆盖 Sales Order 正向创建、负数金额和非法日期等后端业务校验。
-- 提供销售发票数据构造脚本，生成跨月份、草稿/已提交、CNY/USD 汇率及退货负数数据。
-- 调用 Sales Analytics 报表接口，验证月度聚合、草稿过滤、币种换算和负数冲销结果。
-
-安装依赖后，只运行 API 测试：
+前置条件：Python 3.12、Microsoft Edge、一个可访问的 ERPNext 实例（默认 `http://localhost:8080`）。
 
 ```bash
 pip install -r requirements.txt
-pytest api/ -m api -v
+python -m pytest -q
 ```
 
-生成 HTML 测试报告：
+只跑 UI 或只跑接口：
 
 ```bash
-pip install pytest-html
-pytest api/ -m api -v --html=reports/api_report.html --self-contained-html
+python -m pytest tests/ -q
+python -m pytest api/ -q
 ```
 
-构造 Sales Analytics 测试数据前，请在不会提交到 Git 的 `.env` 中配置：
 
-```dotenv
-ERPNEXT_BASE_URL=http://localhost:8080
-ERPNEXT_USERNAME=your_test_user
-ERPNEXT_PASSWORD=your_test_password
-ERPNEXT_CUSTOMER_NAME=API Test Customer
-```
+## 开发环境
 
-然后执行：
+**浏览器**：统一使用系统 Edge。`pytest.ini` 已设置 `--browser-channel=msedge`，无需额外参数。
+
+**VS Code 调试**：项目内置 `.vscode/launch.json`。打开项目根目录后按 `F5`，选择「调试 API 测试」或「调试 UI 测试 Edge」即可，配置会自动读取 `.env` 与当前工作区路径。
+
+## 接口自动化测试
+
+使用 Requests + Pytest 实现独立于 UI 的 REST API 自动化，覆盖范围：
+
+- **会话**：基于 `requests.Session` 调用 Frappe 登录接口，统一维护 Cookie。
+- **前置数据**：自动创建 Customer、Item，不依赖人工预置数据。
+- **入参校验**：Sales Order 正向创建、负数金额、非法日期。
+- **数据构造**：销售发票脚本生成跨月份、草稿/已提交、CNY/USD 汇率及退货冲销数据。
+- **报表核对**：调用 Sales Analytics 接口，验证月度聚合、草稿过滤、币种换算和负数冲销。
+
+## 测试结果与已知问题
+
+UI 层 6 条、接口层 13 条，合计 18 条通过，1 条按预期失败（对应下方 DEF-001）。
+
+- 测试报告：[Test_Report.md](Test_Report.md)
+- 缺陷记录：[DEFECTS.md](DEFECTS.md)（当前 1 条，DEF-001：带时区偏移的 ISO 日期返回 HTTP 500）
+
+## 测试数据脚本
+
+构造 Sales Analytics 测试数据前，在 `.env` 中配置站点与账号，然后执行：
 
 ```bash
 python scripts/seed_sales_invoice_analytics.py
 ```
 
+脚本会创建独立的客户、物料与 12 张销售发票，并调用报表接口核对金额。
