@@ -1,2 +1,2 @@
-"""ERPNext REST API test support."""
+"""ERPNext REST API 测试支持。"""
 

@@ -1,4 +1,4 @@
-"""Page object for the Frappe/ERPNext login screen."""
+"""Frappe/ERPNext 登录页的页面对象。"""
 
 from .base_page import BasePage
 

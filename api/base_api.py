@@ -1,4 +1,4 @@
-"""Small session-based client for Frappe REST endpoints."""
+"""面向 Frappe REST 接口的轻量会话客户端。"""
 
 from __future__ import annotations
 
@@ -27,6 +27,9 @@ class BaseAPI:
     def put(self, path: str, *, json: dict[str, Any] | None = None) -> requests.Response:
         return self._request("PUT", path, json=json)
 
+    def delete(self, path: str) -> requests.Response:
+        return self._request("DELETE", path)
+
     def login(self, username: str, password: str) -> requests.Response:
         response = self.post("/api/method/login", json={"usr": username, "pwd": password})
         response.raise_for_status()
@@ -37,7 +40,7 @@ class BaseAPI:
         try:
             body = response.json()
         except ValueError as exc:
-            raise AssertionError(f"Expected JSON response, got: {response.text[:500]}") from exc
+            raise AssertionError(f"期望返回 JSON，实际得到：{response.text[:500]}") from exc
         return body if isinstance(body, dict) else {"data": body}
 
     @classmethod

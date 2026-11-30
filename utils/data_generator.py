@@ -1,4 +1,4 @@
-"""Deterministic-enough data factories used by UI tests."""
+"""供 UI 测试使用的数据工厂，结果足够确定。"""
 
 from datetime import datetime
 from secrets import token_hex
